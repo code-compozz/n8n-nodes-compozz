@@ -86,6 +86,19 @@ The Compozz node allows you to manage records in your Compozz workspaces.
 
 Parameters: Provider Source (`AI Credential` for BYOK via the Compozz AI Provider credential, or `Claude Code (Subscription)` — restricted to organizations allowed by the Compozz server), Prompt (required), System Prompt (optional), Model (optional override).
 
+Output:
+
+| Field | Description |
+|-------|-------------|
+| `answer` | The model's answer |
+| `provider` | Provider used: `anthropic`, `mistral`, `ollama`, `openai` or `claude-code` |
+| `modelRequested` | Model requested. Server defaults when none is set: `claude-sonnet-5-5` (Anthropic), `gpt-6.1-sol` (OpenAI), `mistral-large-latest` (Mistral), the server's Ollama model. Absent for Claude Code without a model: the CLI then picks its default |
+| `modelUsed` | Model reported by the provider's response (e.g. `mistral-small-2506` for `mistral-small-latest`) |
+| `durationMs` | Total duration of the call, in milliseconds |
+| `inputTokens` | Input tokens, cached prompt tokens included (absent if the provider does not report them) |
+| `outputTokens` | Output tokens (absent if the provider does not report them) |
+| `requestId` | Provider request id (`x-request-id` / `request-id` header, or the response id; Claude Code: CLI session id). Absent for Ollama |
+
 ### Parameters
 
 #### Common Parameters (all operations)
