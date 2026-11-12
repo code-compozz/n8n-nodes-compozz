@@ -495,6 +495,7 @@ export class Compozz implements INodeType {
 									{ name: 'Min', value: 'MIN' },
 									{ name: 'Max', value: 'MAX' },
 									{ name: 'Count', value: 'COUNT' },
+									{ name: 'Count Distinct', value: 'COUNT_DISTINCT' },
 									{ name: 'Value', value: 'VALUE' },
 									{ name: 'Week', value: 'WEEK' },
 									{ name: 'Month', value: 'MONTH' },
