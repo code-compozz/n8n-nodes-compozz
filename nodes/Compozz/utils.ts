@@ -75,3 +75,28 @@ export async function getAccessToken(
 
 	return accessToken;
 }
+
+// How long the ID of an accepted call is remembered: twice the 5 minutes during
+// which Compozz accepts its signature
+const EVENT_ID_MEMORY = 10 * 60 * 1000;
+
+/**
+ * Remembers the ID of a signed call in the static data of the node, and tells
+ * whether it was new: a call already received is a replay. Forgotten IDs are
+ * purged at each call.
+ */
+export function rememberEventId(staticData: IDataObject, eventId: string, now: number): boolean {
+	const seen = (staticData.seenEventIds as Record<string, number> | undefined) ?? {};
+	for (const [id, expiresAt] of Object.entries(seen)) {
+		if (expiresAt <= now) {
+			delete seen[id];
+		}
+	}
+	if (seen[eventId] !== undefined) {
+		staticData.seenEventIds = seen;
+		return false;
+	}
+	seen[eventId] = now + EVENT_ID_MEMORY;
+	staticData.seenEventIds = seen;
+	return true;
+}

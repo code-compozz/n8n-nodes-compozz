@@ -7,7 +7,7 @@ import type {
 	IHttpRequestOptions,
 } from 'n8n-workflow';
 import { NodeConnectionTypes, NodeApiError } from 'n8n-workflow';
-import { getAccessToken } from './utils';
+import { getAccessToken, rememberEventId } from './utils';
 
 export class CompozzWebhookTrigger implements INodeType {
 	description: INodeTypeDescription = {
@@ -16,8 +16,9 @@ export class CompozzWebhookTrigger implements INodeType {
 		icon: { light: 'file:compozz.svg', dark: 'file:compozz.dark.svg' },
 		group: ['trigger'],
 		version: 1,
-		subtitle: 'Triggered when a Compozz webhook is received',
-		description: 'Triggers the workflow when a webhook from Compozz is received',
+		subtitle: 'Triggered by a Compozz webhook, field button or object action',
+		description:
+			'Triggers the workflow when Compozz calls it: a webhook (record created, updated or deleted), a field button or an object action using POST. The signature is checked by Compozz, without copying the secret.',
 		usableAsTool: undefined,
 		defaults: {
 			name: 'Compozz Webhook',
@@ -66,6 +67,13 @@ export class CompozzWebhookTrigger implements INodeType {
 			(headers['x-compozz-event-id'] as string) || (headers['X-Compozz-Event-ID'] as string);
 		const timestamp =
 			(headers['x-compozz-timestamp'] as string) || (headers['X-Compozz-Timestamp'] as string);
+		// Version 2 of the signature: it also covers the time of the call and its ID
+		const signatureV2 =
+			(headers['x-compozz-signature-v2'] as string) || (headers['X-Compozz-Signature-V2'] as string);
+		// What made the call: record-event, field-button or object-action
+		const source = (headers['x-compozz-source'] as string) || (headers['X-Compozz-Source'] as string);
+		const actionKey =
+			(headers['x-compozz-action-key'] as string) || (headers['X-Compozz-Action-Key'] as string);
 
 		// Validate signature (obligatory)
 		try {
@@ -105,20 +113,34 @@ export class CompozzWebhookTrigger implements INodeType {
 			// JSON.stringify(req.body) would differ from the original: Go escapes <, >, & as
 			// \u003c etc., and other subtle differences. rawBody has the untouched original bytes.
 			const rawBodyString = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(body);
-			const isValid = await validateSignatureCall.call(
-				this,
-				baseUrl,
-				accessToken,
-				signature || '',
-				rawBodyString,
-				tenantId || '',
-			);
+			const validation = await validateSignatureCall.call(this, baseUrl, accessToken, {
+				signature: signature || '',
+				signatureV2: signatureV2 || '',
+				timestamp: timestamp || '',
+				eventId: eventId || '',
+				payload: rawBodyString,
+				tenantId: tenantId || '',
+			});
 
-			if (!isValid) {
+			if (!validation.valid) {
 				throw new NodeApiError(this.getNode(), {
-					message: 'Invalid webhook signature',
+					message:
+						validation.reason === 'expired'
+							? 'Expired webhook call: sent more than 5 minutes ago (replayed call?)'
+							: 'Invalid webhook signature',
 					httpCode: 401,
 				});
+			}
+
+			// A call signed with the version 2 is accepted once: its ID is remembered
+			// for 10 minutes, twice the time a signature stays valid
+			if (signatureV2 && eventId) {
+				if (!rememberEventId(this.getWorkflowStaticData('node'), eventId, Date.now())) {
+					throw new NodeApiError(this.getNode(), {
+						message: 'Webhook call already received (replayed call)',
+						httpCode: 409,
+					});
+				}
 			}
 
 			// Verify tenant ID isolation: ensure received tenantId matches configured tenantId
@@ -156,6 +178,8 @@ export class CompozzWebhookTrigger implements INodeType {
 								action,
 								eventId,
 								timestamp,
+								source,
+								actionKey,
 							},
 						},
 					},
@@ -169,21 +193,36 @@ export class CompozzWebhookTrigger implements INodeType {
 /**
  * Validate webhook signature using the validation endpoint
  */
+interface SignedCall {
+	signature: string;
+	signatureV2: string;
+	timestamp: string;
+	eventId: string;
+	// Raw JSON body of the call, as signed by Compozz
+	payload: string;
+	tenantId: string;
+}
+
+interface SignatureValidation {
+	valid: boolean;
+	// Why the signature is refused: 'signature' or 'expired'
+	reason?: string;
+}
+
 async function validateSignatureCall(
 	this: IWebhookFunctions,
 	baseUrl: string,
 	accessToken: string,
-	signature: string,
-	payload: string,
-	tenantId: string,
-): Promise<boolean> {
+	call: SignedCall,
+): Promise<SignatureValidation> {
 	// Send payload as raw JSON string to preserve exact bytes from compozz-data
 	// Construct the request body manually to embed payload as raw JSON (not parsed object)
 	// Go's json.RawMessage will preserve the exact bytes when deserializing
-	const escapedSignature = JSON.stringify(signature);
-	const escapedTenantId = JSON.stringify(tenantId);
-	const requestBody = `{"signature":${escapedSignature},"payload":${payload},"tenantId":${escapedTenantId}}`;
-	
+	const requestBody =
+		`{"signature":${JSON.stringify(call.signature)},"signatureV2":${JSON.stringify(call.signatureV2)},` +
+		`"timestamp":${JSON.stringify(call.timestamp)},"eventId":${JSON.stringify(call.eventId)},` +
+		`"payload":${call.payload},"tenantId":${JSON.stringify(call.tenantId)}}`;
+
 	const options: IHttpRequestOptions = {
 		method: 'POST',
 		url: `${baseUrl}/admin/webhook/validate`,
@@ -200,7 +239,7 @@ async function validateSignatureCall(
 		// When json: false, httpRequest returns a raw string — parse it manually
 		const response: IDataObject =
 			typeof responseRaw === 'string' ? (JSON.parse(responseRaw) as IDataObject) : responseRaw;
-		return response.valid === true;
+		return { valid: response.valid === true, reason: response.reason as string | undefined };
 	} catch (error: unknown) {
 		// If it's an authorization error (401), propagate it so we can see the real issue
 		const errorObj = error as IDataObject;
@@ -243,8 +282,8 @@ async function validateSignatureCall(
 				httpCode: statusCode as number,
 			});
 		}
-		// For other errors (network, etc.), return false (signature invalid)
-		return false;
+		// For other errors (network, etc.), the signature is considered invalid
+		return { valid: false, reason: 'signature' };
 	}
 }
 

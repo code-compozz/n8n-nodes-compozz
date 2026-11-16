@@ -156,7 +156,12 @@ Output:
 
 ### Compozz Webhook Trigger
 
-A trigger node that starts a workflow when a webhook from Compozz is received.
+A trigger node that starts a workflow when Compozz calls it:
+
+- a **webhook** of the tenant: a record created, updated or deleted;
+- a **field button** or an **object action** using the `POST`, `PUT` or `PATCH` method (a `GET` call has no body to sign, so it cannot be checked).
+
+The calls are signed with the webhook secret of the tenant (Settings › Developers › Webhooks); the node checks them through Compozz, without copying the secret.
 
 #### Parameters
 
@@ -168,10 +173,11 @@ A trigger node that starts a workflow when a webhook from Compozz is received.
 
 #### Webhook URL
 
-The webhook URL is dynamically generated based on your tenant ID:
+n8n prefixes the path with the unique ID of the node, so each trigger node has its own URL:
 ```
-https://<your-n8n-instance>/webhook/compozz-webhook-<tenantId>
+https://<your-n8n-instance>/webhook/<node-id>/compozz-webhook-<tenantId>
 ```
+Copy it from the node: it is the URL to set on the webhook, the button or the action in Compozz.
 
 #### Output Data
 
@@ -184,15 +190,20 @@ The trigger outputs the webhook payload along with extracted headers:
 | `_headers.tenantId` | Value from `X-Compozz-Tenant` header |
 | `_headers.action` | Value from `X-Compozz-Action` header |
 | `_headers.eventId` | Value from `X-Compozz-Event-ID` header |
-| `_headers.timestamp` | Value from `X-Compozz-Timestamp` header |
+| `_headers.timestamp` | Value from `X-Compozz-Timestamp` header: time of the call |
+| `_headers.source` | Value from `X-Compozz-Source` header: `record-event`, `field-button` or `object-action` |
+| `_headers.actionKey` | Value from `X-Compozz-Action-Key` header: key of the button field or of the object action |
 
 #### Signature Validation
 
 Signature validation is **always enabled** and mandatory. The trigger will:
 1. Require Compozz API credentials to be configured
-2. Call the `POST /admin/webhook/validate` endpoint to verify the signature
-3. Verify that the received tenant ID matches the configured tenant ID (tenant isolation)
-4. Reject webhooks with invalid signatures or tenant mismatches (returns error response)
+2. Call the `POST /admin/webhook/validate` endpoint to verify the signature. The version 2 of the signature (`X-Compozz-Signature-V2`) also covers the time of the call and its unique ID: Compozz refuses a call sent more than 5 minutes ago
+3. Refuse a call already received: the IDs of the accepted calls are remembered for 10 minutes (409 response)
+4. Verify that the received tenant ID matches the configured tenant ID (tenant isolation)
+5. Reject calls with invalid signatures or tenant mismatches (returns error response)
+
+Limitation: two identical calls received at the very same time may both be accepted.
 
 **Security**: This ensures that each tenant can only receive webhooks for their own tenant ID, preventing cross-tenant data access.
 
@@ -233,6 +244,16 @@ Signature validation is **always enabled** and mandatory. The trigger will:
 4. Map the signature from `X-Compozz-Signature` header
 5. Pass the payload (defaults to incoming JSON)
 6. Map the tenant ID from `X-Compozz-Tenant` header
+
+### Secure a field button or an object action
+
+Until secured, a workflow called by a button only relies on the secrecy of its URL. To secure it:
+
+1. In Compozz, define the webhook secret of the tenant (Settings › Developers › Webhooks), then use the `POST` method on the button or the action
+2. In n8n, replace the generic **Webhook** node of the workflow by the **Compozz Webhook Trigger** node, and set the URL of the trigger on the button or the action
+3. Keep the **Respond to Webhook** node: its `message` is shown to the user who clicked
+
+The body sent by Compozz is unchanged: `{ recordKey, user, ...mapped fields }` for a field button, `{ lines: [{ recordKey, ...mapped fields }], user }` for an object action.
 
 ### Use the Webhook Trigger
 
