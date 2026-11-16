@@ -23,6 +23,7 @@
 	},
 	"scripts": {
 		"build": "n8n-node build",
+		"test": "n8n-node build && node --test test/*.test.js",
 		"build:watch": "tsc --watch",
 		"dev": "n8n-node dev",
 		"lint": "n8n-node lint",

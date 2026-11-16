@@ -168,8 +168,16 @@ The calls are signed with the webhook secret of the tenant (Settings › Develop
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | Tenant ID | String | Yes | - | Your Compozz tenant ID (used to generate unique webhook URL) |
+| Respond | Options | No | Using 'Respond to Webhook' Node | When and how to respond to Compozz (see below) |
 
 **Note**: Compozz API credentials are required for this trigger node.
+
+#### Response
+
+- **Using 'Respond to Webhook' Node** (default, the only mode before the option): the response is the one of the **Respond to Webhook** node of the workflow. Without that node, n8n answers an empty body once the workflow has finished. A recent **Respond to Webhook** node (version 1.1 or later) refuses to run after this trigger (« No Webhook node found in the workflow »): n8n only accepts its own webhook nodes there.
+- **When Last Node Finishes**: the response is the JSON of the first item of the last node executed, e.g. an **Edit Fields** node returning `{ "success": true, "message": "Invoice sent" }`.
+
+After a field button or an object action, Compozz shows the `message` of the JSON response to the user who clicked, or the success message of the button without it.
 
 #### Webhook URL
 
@@ -199,11 +207,11 @@ The trigger outputs the webhook payload along with extracted headers:
 Signature validation is **always enabled** and mandatory. The trigger will:
 1. Require Compozz API credentials to be configured
 2. Call the `POST /admin/webhook/validate` endpoint to verify the signature. The version 2 of the signature (`X-Compozz-Signature-V2`) also covers the time of the call and its unique ID: Compozz refuses a call sent more than 5 minutes ago
-3. Refuse a call already received: the IDs of the accepted calls are remembered for 10 minutes (409 response)
+3. Refuse a call already received: each trigger node remembers the IDs of the calls it accepted for 10 minutes, in the memory of the n8n process (not in the static data of the workflow, which n8n saves before sending the response: « Respond to Webhook » would answer an empty body)
 4. Verify that the received tenant ID matches the configured tenant ID (tenant isolation)
-5. Reject calls with invalid signatures or tenant mismatches (returns error response)
+5. Reject calls with invalid signatures or tenant mismatches: n8n answers `500 Workflow could not be started!`, and the execution in error tells why (`Invalid webhook signature`, `Webhook call already received (replayed call)`…)
 
-Limitation: two identical calls received at the very same time may both be accepted.
+Limitations: two identical calls received at the very same time may both be accepted; the IDs are forgotten when n8n restarts, and each n8n process (queue mode with several webhook processes) has its own.
 
 **Security**: This ensures that each tenant can only receive webhooks for their own tenant ID, preventing cross-tenant data access.
 
@@ -251,7 +259,7 @@ Until secured, a workflow called by a button only relies on the secrecy of its U
 
 1. In Compozz, define the webhook secret of the tenant (Settings › Developers › Webhooks), then use the `POST` method on the button or the action
 2. In n8n, replace the generic **Webhook** node of the workflow by the **Compozz Webhook Trigger** node, and set the URL of the trigger on the button or the action
-3. Keep the **Respond to Webhook** node: its `message` is shown to the user who clicked
+3. Keep the **Respond to Webhook** node (if it refuses to run, see « Response » above), or set **Respond** to **When Last Node Finishes**: the `message` of the response is shown to the user who clicked
 
 The body sent by Compozz is unchanged: `{ recordKey, user, ...mapped fields }` for a field button, `{ lines: [{ recordKey, ...mapped fields }], user }` for an object action.
 

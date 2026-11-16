@@ -81,22 +81,35 @@ export async function getAccessToken(
 const EVENT_ID_MEMORY = 10 * 60 * 1000;
 
 /**
- * Remembers the ID of a signed call in the static data of the node, and tells
- * whether it was new: a call already received is a replay. Forgotten IDs are
- * purged at each call.
+ * IDs of the signed calls accepted by the nodes, kept in the memory of the n8n
+ * process. Not in the static data of the workflow: n8n saves them before sending
+ * the response of the webhook, and closes it empty meanwhile when the workflow
+ * answers through « Respond to Webhook ». The IDs are lost when n8n restarts,
+ * and each n8n process has its own.
  */
-export function rememberEventId(staticData: IDataObject, eventId: string, now: number): boolean {
-	const seen = (staticData.seenEventIds as Record<string, number> | undefined) ?? {};
-	for (const [id, expiresAt] of Object.entries(seen)) {
-		if (expiresAt <= now) {
-			delete seen[id];
+export class EventIdMemory {
+	private readonly expiries = new Map<string, number>();
+
+	/**
+	 * Remembers the ID of a call received by a node (scope), and tells whether it
+	 * was new: a call already received is a replay. The same ID is new for another
+	 * node, since an event of a record goes to every matching webhook with one ID.
+	 * Forgotten IDs are purged at each call.
+	 */
+	remember(scope: string, eventId: string, now: number): boolean {
+		for (const [key, expiresAt] of this.expiries) {
+			if (expiresAt <= now) {
+				this.expiries.delete(key);
+			}
 		}
+		const key = `${scope}\n${eventId}`;
+		if (this.expiries.has(key)) {
+			return false;
+		}
+		this.expiries.set(key, now + EVENT_ID_MEMORY);
+		return true;
 	}
-	if (seen[eventId] !== undefined) {
-		staticData.seenEventIds = seen;
-		return false;
-	}
-	seen[eventId] = now + EVENT_ID_MEMORY;
-	staticData.seenEventIds = seen;
-	return true;
 }
+
+// The calls accepted by the Compozz Webhook Trigger nodes of this n8n process
+export const acceptedEventIds = new EventIdMemory();

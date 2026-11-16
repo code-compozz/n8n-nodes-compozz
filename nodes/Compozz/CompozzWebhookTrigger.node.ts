@@ -5,9 +5,10 @@ import type {
 	INodeTypeDescription,
 	IDataObject,
 	IHttpRequestOptions,
+	INode,
 } from 'n8n-workflow';
 import { NodeConnectionTypes, NodeApiError } from 'n8n-workflow';
-import { getAccessToken, rememberEventId } from './utils';
+import { acceptedEventIds, getAccessToken } from './utils';
 
 export class CompozzWebhookTrigger implements INodeType {
 	description: INodeTypeDescription = {
@@ -29,7 +30,12 @@ export class CompozzWebhookTrigger implements INodeType {
 			{
 				name: 'default',
 				httpMethod: 'POST',
-				responseMode: 'responseNode',
+				// Through « Respond to Webhook » unless « Respond » says otherwise: the
+				// triggers created before the option have no value, hence its default
+				responseMode: '={{$parameter["responseMode"]}}',
+				// With the last node: the JSON of its first item, an object whose
+				// `message` Compozz shows after a button or an action
+				responseData: 'firstEntryJson',
 				path: '={{ $parameter["tenantId"] ? `compozz-webhook-${$parameter["tenantId"]}` : "compozz-webhook" }}',
 			},
 		],
@@ -47,6 +53,37 @@ export class CompozzWebhookTrigger implements INodeType {
 				required: true,
 				default: '',
 				description: 'Your Compozz tenant ID (used to generate unique webhook URL)',
+			},
+			{
+				displayName: 'Respond',
+				name: 'responseMode',
+				type: 'options',
+				options: [
+					{
+						name: "Using 'Respond to Webhook' Node",
+						value: 'responseNode',
+						description: 'Response defined in that node',
+					},
+					{
+						name: 'When Last Node Finishes',
+						value: 'lastNode',
+						description: 'Returns the JSON of the first item of the last-executed node',
+					},
+				],
+				default: 'responseNode',
+				description: 'When and how to respond to Compozz',
+			},
+			{
+				displayName:
+					"Insert a 'Respond to Webhook' node to respond. A recent version of that node (1.1 or later) refuses to run after this trigger (« No Webhook node found in the workflow »): choose « When Last Node Finishes » instead.",
+				name: 'responseNodeNotice',
+				type: 'notice',
+				displayOptions: {
+					show: {
+						responseMode: ['responseNode'],
+					},
+				},
+				default: '',
 			},
 		],
 	};
@@ -79,10 +116,7 @@ export class CompozzWebhookTrigger implements INodeType {
 		try {
 			const credentials = await this.getCredentials('compozzApi');
 			if (!credentials) {
-				throw new NodeApiError(this.getNode(), {
-					message: 'Compozz API credentials are required',
-					httpCode: 401,
-				});
+				throw rejectedCall(this.getNode(), 'Compozz API credentials are required', 401);
 			}
 
 			const baseUrl = ((credentials.baseUrl as string) || 'https://app.compozz.com').replace(/\/$/, '');
@@ -102,10 +136,7 @@ export class CompozzWebhookTrigger implements INodeType {
 				// If getAccessToken fails, it's likely a credentials issue
 				const errorMessage =
 					error instanceof Error ? error.message : 'Please check your credentials';
-				throw new NodeApiError(this.getNode(), {
-					message: `Failed to authenticate with Compozz API: ${errorMessage}`,
-					httpCode: 401,
-				});
+				throw rejectedCall(this.getNode(), `Failed to authenticate with Compozz API: ${errorMessage}`, 401);
 			}
 
 			// Validate signature
@@ -123,23 +154,19 @@ export class CompozzWebhookTrigger implements INodeType {
 			});
 
 			if (!validation.valid) {
-				throw new NodeApiError(this.getNode(), {
-					message:
-						validation.reason === 'expired'
-							? 'Expired webhook call: sent more than 5 minutes ago (replayed call?)'
-							: 'Invalid webhook signature',
-					httpCode: 401,
-				});
+				const reason =
+					validation.reason === 'expired'
+						? 'Expired webhook call: sent more than 5 minutes ago (replayed call?)'
+						: 'Invalid webhook signature';
+				throw rejectedCall(this.getNode(), reason, 401);
 			}
 
-			// A call signed with the version 2 is accepted once: its ID is remembered
-			// for 10 minutes, twice the time a signature stays valid
+			// A call signed with the version 2 is accepted once by the node: its ID is
+			// remembered for 10 minutes, twice the time a signature stays valid
 			if (signatureV2 && eventId) {
-				if (!rememberEventId(this.getWorkflowStaticData('node'), eventId, Date.now())) {
-					throw new NodeApiError(this.getNode(), {
-						message: 'Webhook call already received (replayed call)',
-						httpCode: 409,
-					});
+				const scope = `${this.getWorkflow().id ?? ''}/${this.getNode().id}`;
+				if (!acceptedEventIds.remember(scope, eventId, Date.now())) {
+					throw rejectedCall(this.getNode(), 'Webhook call already received (replayed call)', 409);
 				}
 			}
 
@@ -148,10 +175,7 @@ export class CompozzWebhookTrigger implements INodeType {
 			const receivedTenantId = tenantId || '';
 
 			if (receivedTenantId !== configuredTenantId) {
-				throw new NodeApiError(this.getNode(), {
-					message: 'Tenant ID mismatch: webhook tenant does not match configured tenant',
-					httpCode: 403,
-				});
+				throw rejectedCall(this.getNode(), 'Tenant ID mismatch: webhook tenant does not match configured tenant', 403);
 			}
 		} catch (error) {
 			// If it's already a NodeApiError, rethrow it
@@ -159,10 +183,7 @@ export class CompozzWebhookTrigger implements INodeType {
 				throw error;
 			}
 			// Otherwise, create a new error
-			throw new NodeApiError(this.getNode(), {
-				message: `Signature validation failed: ${error.message}`,
-				httpCode: 500,
-			});
+			throw rejectedCall(this.getNode(), `Signature validation failed: ${error.message}`, 500);
 		}
 
 		// Return webhook data
@@ -189,6 +210,15 @@ export class CompozzWebhookTrigger implements INodeType {
 	}
 }
 
+
+/**
+ * Error refusing a call. NodeApiError expects its HTTP code as a string in its
+ * options: given as a number in the error response, its constructor crashes
+ * ("this.httpCode.charAt is not a function") and the reason is lost.
+ */
+function rejectedCall(node: INode, message: string, httpCode: number): NodeApiError {
+	return new NodeApiError(node, {}, { message, httpCode: String(httpCode) });
+}
 
 /**
  * Validate webhook signature using the validation endpoint
@@ -272,15 +302,9 @@ async function validateSignatureCall(
 				? `Authorization failed - please check your credentials and ensure your account has admin permissions. API response: ${errorDetails}`
 				: `Authorization failed - please check your credentials and ensure your account has admin permissions: ${errorMessage}`;
 			
-			throw new NodeApiError(this.getNode(), {
-				message: fullMessage,
-				httpCode: statusCode as number,
-			});
+			throw rejectedCall(this.getNode(), fullMessage, Number(statusCode));
 		} else if (statusCode && statusCode !== 200) {
-			throw new NodeApiError(this.getNode(), {
-				message: `Webhook validation failed (HTTP ${statusCode}): ${errorDetails || errorMessage}`,
-				httpCode: statusCode as number,
-			});
+			throw rejectedCall(this.getNode(), `Webhook validation failed (HTTP ${statusCode}): ${errorDetails || errorMessage}`, Number(statusCode));
 		}
 		// For other errors (network, etc.), the signature is considered invalid
 		return { valid: false, reason: 'signature' };
