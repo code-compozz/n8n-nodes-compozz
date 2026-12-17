@@ -5,20 +5,9 @@ import type {
 	INodeTypeDescription,
 	IDataObject,
 	IHttpRequestOptions,
-	ICredentialTestFunctions,
-	ICredentialsDecrypted,
-	INodeCredentialTestResult,
 } from 'n8n-workflow';
 import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 import { getAccessToken } from './utils';
-
-// Minimal typing for the global fetch available in the n8n runtime (Node >= 18);
-// the project tsconfig targets es2019 and has no @types/node, so the global is
-// not typed otherwise.
-declare const fetch: (
-	url: string,
-	init?: { method?: string; headers?: Record<string, string> },
-) => Promise<{ ok: boolean; status: number }>;
 
 export class Compozz implements INodeType {
 	description: INodeTypeDescription = {
@@ -40,16 +29,6 @@ export class Compozz implements INodeType {
 				name: 'compozzApi',
 				required: true,
 			},
-			{
-				name: 'compozzAiApi',
-				required: false,
-				testedBy: 'compozzAiApiTest',
-				displayOptions: {
-					show: {
-						resource: ['ai'],
-					},
-				},
-			},
 		],
 		properties: [
 			// Resource
@@ -59,10 +38,6 @@ export class Compozz implements INodeType {
 				type: 'options',
 				noDataExpression: true,
 				options: [
-					{
-						name: 'AI',
-						value: 'ai',
-					},
 					{
 						name: 'Record',
 						value: 'record',
@@ -133,92 +108,6 @@ export class Compozz implements INodeType {
 					},
 				],
 				default: 'validate',
-			},
-			// AI operations
-			{
-				displayName: 'Operation',
-				name: 'operation',
-				type: 'options',
-				noDataExpression: true,
-				displayOptions: {
-					show: {
-						resource: ['ai'],
-					},
-				},
-				options: [
-					{
-						name: 'Chat',
-						value: 'chat',
-						description: 'Send a prompt to an AI provider and return the answer',
-						action: 'Chat with an AI provider',
-					},
-				],
-				default: 'chat',
-			},
-			// AI fields
-			{
-				displayName: 'Provider Source',
-				name: 'providerSource',
-				type: 'options',
-				options: [
-					{
-						name: 'AI Credential',
-						value: 'credential',
-						description: 'Use the provider and API key defined in the Compozz AI credential',
-					},
-					{
-						name: 'Claude Code (Subscription)',
-						value: 'claude-code',
-						description:
-							'Use the server-side Claude Code subscription (restricted to organizations allowed by the Compozz server)',
-					},
-				],
-				default: 'credential',
-				displayOptions: {
-					show: {
-						resource: ['ai'],
-					},
-				},
-			},
-			{
-				displayName: 'Prompt',
-				name: 'prompt',
-				type: 'string',
-				typeOptions: { rows: 4 },
-				required: true,
-				default: '',
-				description: 'The prompt to send to the AI provider',
-				displayOptions: {
-					show: {
-						resource: ['ai'],
-					},
-				},
-			},
-			{
-				displayName: 'System Prompt',
-				name: 'systemPrompt',
-				type: 'string',
-				typeOptions: { rows: 2 },
-				default: '',
-				description: 'Optional system prompt (instructions, tone, output format)',
-				displayOptions: {
-					show: {
-						resource: ['ai'],
-					},
-				},
-			},
-			{
-				displayName: 'Model',
-				name: 'model',
-				type: 'string',
-				default: '',
-				description:
-					'Optional model override (defaults to the credential default model, then the provider default)',
-				displayOptions: {
-					show: {
-						resource: ['ai'],
-					},
-				},
 			},
 			// Common fields
 			{
@@ -553,61 +442,6 @@ export class Compozz implements INodeType {
 		],
 	};
 
-	methods = {
-		credentialTest: {
-			async compozzAiApiTest(
-				this: ICredentialTestFunctions,
-				credential: ICredentialsDecrypted,
-			): Promise<INodeCredentialTestResult> {
-				const data = (credential.data ?? {}) as IDataObject;
-				const provider = data.provider as string;
-				const apiKey = ((data.apiKey as string) || '').trim();
-				const baseUrl = ((data.baseUrl as string) || '').replace(/\/$/, '');
-
-				if (provider !== 'ollama' && !apiKey) {
-					return { status: 'Error', message: 'An API key is required for this provider' };
-				}
-
-				// Ollama endpoints usually live on the server-side network and are
-				// not reachable from n8n, so only the configuration is validated.
-				if (provider === 'ollama') {
-					return { status: 'OK', message: 'Configuration looks valid (no remote check for Ollama)' };
-				}
-
-				// Native fetch: the credential-test context only exposes the
-				// deprecated `request` helper, which the community-nodes linter rejects.
-				let url: string;
-				let headers: Record<string, string>;
-				if (provider === 'anthropic') {
-					url = `${baseUrl || 'https://api.anthropic.com'}/v1/models`;
-					headers = { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' };
-				} else {
-					const defaultBase =
-						provider === 'mistral' ? 'https://api.mistral.ai/v1' : 'https://api.openai.com/v1';
-					url = `${baseUrl || defaultBase}/models`;
-					headers = { Authorization: `Bearer ${apiKey}` };
-				}
-
-				try {
-					const response = await fetch(url, { method: 'GET', headers });
-					if (!response.ok) {
-						return {
-							status: 'Error',
-							message: `The provider rejected the API key (HTTP ${response.status})`,
-						};
-					}
-				} catch (error) {
-					return {
-						status: 'Error',
-						message: `Could not reach the provider: ${(error as Error).message}`,
-					};
-				}
-
-				return { status: 'OK', message: 'Connection successful' };
-			},
-		},
-	};
-
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
 		const returnData: INodeExecutionData[] = [];
@@ -712,20 +546,6 @@ export class Compozz implements INodeType {
 						{ itemData: { item: i } },
 					);
 					returnData.push(...executionData);
-				} else if (resource === 'ai') {
-					if (operation === 'chat') {
-						responseData = await aiChat.call(this, baseUrl, accessToken, i);
-
-						const executionData = this.helpers.constructExecutionMetaData(
-							this.helpers.returnJsonArray([responseData]),
-							{ itemData: { item: i } },
-						);
-						returnData.push(...executionData);
-					} else {
-						throw new NodeOperationError(this.getNode(), `Unknown operation: ${operation}`, {
-							itemIndex: i,
-						});
-					}
 				} else if (resource === 'webhook') {
 					if (operation === 'validate') {
 						const signature = this.getNodeParameter('signature', i) as string;
@@ -751,6 +571,10 @@ export class Compozz implements INodeType {
 							itemIndex: i,
 						});
 					}
+				} else {
+					throw new NodeOperationError(this.getNode(), `Unknown resource: ${resource}`, {
+						itemIndex: i,
+					});
 				}
 			} catch (error) {
 				if (this.continueOnFail()) {
@@ -1105,63 +929,4 @@ async function validateWebhookSignature(
 	}
 
 	return response.body as IDataObject;
-}
-
-/**
- * Send a prompt to the Compozz AI chat endpoint (provider-agnostic)
- */
-async function aiChat(
-	this: IExecuteFunctions,
-	baseUrl: string,
-	accessToken: string,
-	itemIndex: number,
-): Promise<IDataObject> {
-	const providerSource = this.getNodeParameter('providerSource', itemIndex, 'credential') as string;
-	const prompt = this.getNodeParameter('prompt', itemIndex) as string;
-	const systemPrompt = this.getNodeParameter('systemPrompt', itemIndex, '') as string;
-	const model = this.getNodeParameter('model', itemIndex, '') as string;
-
-	const body: IDataObject = { prompt };
-	if (systemPrompt) {
-		body.system = systemPrompt;
-	}
-
-	if (providerSource === 'claude-code') {
-		// Uses the subscription configured on the Compozz server; the server
-		// only accepts it for explicitly allowed organizations.
-		body.provider = 'claude-code';
-		if (model) {
-			body.model = model;
-		}
-	} else {
-		// BYOK: the provider and API key come from the user's own AI credential
-		// and are forwarded to the Compozz AI endpoint over HTTPS.
-		const aiCredentials = await this.getCredentials('compozzAiApi', itemIndex);
-		body.provider = aiCredentials.provider as string;
-		if (aiCredentials.apiKey) {
-			body.apiKey = aiCredentials.apiKey as string;
-		}
-		if (aiCredentials.baseUrl) {
-			body.baseUrl = (aiCredentials.baseUrl as string).replace(/\/$/, '');
-		}
-		const effectiveModel = model || ((aiCredentials.defaultModel as string) ?? '');
-		if (effectiveModel) {
-			body.model = effectiveModel;
-		}
-	}
-
-	const options: IHttpRequestOptions = {
-		method: 'POST',
-		url: `${baseUrl}/ai/chat`,
-		headers: {
-			Authorization: `Bearer ${accessToken}`,
-			'Content-Type': 'application/json',
-		},
-		body,
-		json: true,
-		timeout: 300000, // LLM calls can be slow
-	};
-
-	const response = await this.helpers.httpRequest(options);
-	return response as IDataObject;
 }
